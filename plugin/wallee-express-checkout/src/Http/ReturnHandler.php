@@ -550,6 +550,9 @@ final class ReturnHandler {
 				SessionService::resultUrl( $record->uuid(), 'failure' ),
 			);
 			if ( in_array( $redirect, $own, true ) ) {
+				if ( $redirect === $own[1] ) {
+					$this->logImmediateFailure( $record, $order, $transaction_id );
+				}
 				$this->log( sprintf( 'Return: session row %d redirected to its result URL.', $record->id() ) );
 
 				return $redirect;
@@ -567,6 +570,70 @@ final class ReturnHandler {
 		}
 
 		return $this->failAfterProcess( $record, $order, 'redirect_host_unexpected', $transaction_id, $state );
+	}
+
+	/**
+	 * Logs the case that wallee answered process with the failure URL itself, so
+	 * the customer never reaches a payment step. The process response carries no reason;
+	 * what wallee says about the transaction is logged for the shop owner:
+	 * state, payment connector, failure reason and the customer message.
+	 * No personal data, no URLs. Never fails the request.
+	 *
+	 * @param SessionRecord $record         Row.
+	 * @param \WC_Order     $order          Order.
+	 * @param int           $transaction_id wallee transaction ID, 0 if unknown.
+	 */
+	private function logImmediateFailure( SessionRecord $record, \WC_Order $order, int $transaction_id ): void {
+		$prefix = sprintf( 'Return: session row %d order %d: wallee answered process with the failure URL, no payment step;', $record->id(), $order->get_id() );
+		if ( $transaction_id <= 0 ) {
+			$this->log( $prefix . ' transaction unknown.', 'warning' );
+			return;
+		}
+		try {
+			$transaction = $this->api->getTransaction( $transaction_id );
+		} catch ( \Throwable $e ) {
+			$this->log( sprintf( '%s transaction not readable (%s).', $prefix, get_class( $e ) ), 'warning' );
+			return;
+		}
+
+		$state     = isset( $transaction['state'] ) && is_string( $transaction['state'] ) ? (string) preg_replace( '/[^A-Z_]/', '', $transaction['state'] ) : '';
+		$connector = isset( $transaction['paymentConnectorConfiguration'] ) ? $transaction['paymentConnectorConfiguration'] : null;
+		$connector = is_array( $connector ) && isset( $connector['id'] ) ? $connector['id'] : $connector;
+		$reason    = isset( $transaction['failureReason'] ) ? $transaction['failureReason'] : null;
+		$reason_id = is_array( $reason ) && isset( $reason['id'] ) ? $reason['id'] : $reason;
+		$name      = is_array( $reason ) && isset( $reason['name'] ) ? $reason['name'] : '';
+		$name      = is_array( $name ) ? reset( $name ) : $name;
+		$message   = isset( $transaction['userFailureMessage'] ) ? $transaction['userFailureMessage'] : '';
+
+		$this->log(
+			sprintf(
+				'%s transaction %d state %s, payment connector %s, failure reason %s "%s", message "%s".',
+				$prefix,
+				$transaction_id,
+				'' === $state ? 'unknown' : $state,
+				is_scalar( $connector ) && (int) $connector > 0 ? (string) (int) $connector : 'none',
+				is_scalar( $reason_id ) && (int) $reason_id > 0 ? (string) (int) $reason_id : 'none',
+				self::logText( $name ),
+				self::logText( $message )
+			),
+			'warning'
+		);
+	}
+
+	/**
+	 * Text from wallee made safe for one log line: letters, digits, spaces
+	 * and plain punctuation only, at most 200 characters.
+	 *
+	 * @param mixed $value Value from the API.
+	 * @return string
+	 */
+	private static function logText( $value ): string {
+		if ( ! is_string( $value ) ) {
+			return '';
+		}
+		$text = (string) preg_replace( '/[^\p{L}\p{N} .,:;()\/_\-]/u', '', (string) preg_replace( '/\s+/u', ' ', $value ) );
+
+		return trim( substr( $text, 0, 200 ) );
 	}
 
 	/**

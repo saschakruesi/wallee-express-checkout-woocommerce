@@ -1405,6 +1405,54 @@ class ReturnHandlerTest extends TestCase {
 		$this->assertSame( array(), $this->orders->failed, 'the result handler decides' );
 	}
 
+	public function test_a_failure_url_straight_from_process_is_logged_with_what_wallee_says_about_the_transaction() {
+		$failure                = SessionService::resultUrl( self::UUID, 'failure' );
+		$this->api->process     = $failure;
+		$this->api->transaction = array_merge(
+			$this->api->transaction,
+			array(
+				'state'              => 'PENDING',
+				'failureReason'      => array(
+					'id'   => 1448185219941,
+					'name' => array( 'en-US' => "No connector\nfound <b>" ),
+				),
+				'userFailureMessage' => 'The payment could not be processed.',
+			)
+		);
+
+		$this->assertSame( $failure, $this->handler()->handle( $this->query() ) );
+
+		$line = '';
+		foreach ( $this->logs as $entry ) {
+			if ( false !== strpos( $entry, 'answered process with the failure URL' ) ) {
+				$line = $entry;
+			}
+		}
+		$this->assertStringStartsWith( 'warning: Return: session row 7 order 501: wallee answered process with the failure URL, no payment step;', $line );
+		$this->assertStringContainsString( 'state PENDING', $line );
+		$this->assertStringContainsString( 'payment connector none', $line );
+		$this->assertStringContainsString( 'failure reason 1448185219941 "No connector found b"', $line );
+		$this->assertStringContainsString( 'message "The payment could not be processed."', $line );
+		$this->assertStringNotContainsString( 'sig=', $line );
+	}
+
+	public function test_a_failure_url_straight_from_process_is_logged_even_if_the_transaction_cannot_be_read_again() {
+		$failure            = SessionService::resultUrl( self::UUID, 'failure' );
+		$this->api->process = $failure;
+		$handler            = $this->handler();
+		$api                = $this->api;
+		$reads              = 0;
+		$this->api->onGetTransaction = static function () use ( &$reads ) {
+			if ( ++$reads > 1 ) {
+				throw new \RuntimeException( 'down' );
+			}
+		};
+
+		$this->assertSame( $failure, $handler->handle( $this->query() ) );
+		$this->assertStringContainsString( 'wallee answered process with the failure URL, no payment step; transaction not readable (RuntimeException)', implode( "\n", $this->logs ) );
+		unset( $api );
+	}
+
 	public function test_another_shop_url_is_replaced_by_our_success_result_url() {
 		$this->api->process = 'https://shop.test/some/page/?next=elsewhere';
 		$handler            = $this->handler();

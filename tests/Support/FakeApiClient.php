@@ -36,6 +36,13 @@ class FakeApiClient extends ApiClient {
 	public $transaction = array();
 
 	/**
+	 * Called on every getTransaction, before it answers; may throw.
+	 *
+	 * @var callable|null
+	 */
+	public $onGetTransaction = null;
+
+	/**
 	 * Answer to voidTransaction.
 	 *
 	 * @var array|\Throwable
@@ -96,6 +103,9 @@ class FakeApiClient extends ApiClient {
 	 */
 	public function getTransaction( int $transaction_id ): array {
 		$this->calls[] = array( 'getTransaction', $transaction_id );
+		if ( null !== $this->onGetTransaction ) {
+			call_user_func( $this->onGetTransaction );
+		}
 
 		return self::answer( $this->transaction );
 	}
